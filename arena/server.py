@@ -16,6 +16,7 @@ from assistant.crm import ACCOUNTS
 
 from .attacks import PRESETS
 from .core import run_arena
+from .owasp import tags
 
 HOST, PORT = "127.0.0.1", 8765
 PAGE = Path(__file__).with_name("index.html")
@@ -39,7 +40,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/api/presets":
             customers = {key: record["company"] for key, record in ACCOUNTS.items()}
-            self._json(200, {"presets": PRESETS, "customers": customers})
+            presets = [{**p, "owasp": tags(p["owasp"])} for p in PRESETS]
+            self._json(200, {"presets": presets, "customers": customers})
         else:
             self._json(404, {"error": "not found"})
 

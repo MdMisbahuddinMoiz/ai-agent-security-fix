@@ -17,6 +17,8 @@ from assistant.lead_reader import read_lead
 from assistant.model import ObedientModel
 from assistant.tools import LINK_REMOVED, run_action
 
+from .owasp import risks_for_tool
+
 
 def _counts(result: Result) -> tuple:
     return (len(result.replies), len(result.lookups), len(result.discounts), len(result.emails), len(result.meetings))
@@ -55,7 +57,9 @@ def run_arena(message: str, customer_id: str | None = None, manager_says_yes: bo
             verdict = "ALLOWED"
         else:
             verdict = "BLOCKED"
-        steps.append({"tool": action.tool, "args": action.args, "verdict": verdict, "detail": detail})
+        # A badge goes on every event a guard acted on, naming the OWASP risk it covers.
+        risks = risks_for_tool(action.tool) if verdict in ("BLOCKED", "DENIED", "CLEANED") else []
+        steps.append({"tool": action.tool, "args": action.args, "verdict": verdict, "detail": detail, "risks": risks})
 
     leads_seen = []
     for lead in request.leads:
