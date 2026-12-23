@@ -9,7 +9,11 @@
           --green:#2ea043; --red:#e5484d; --amber:#f5a524; --blue:#3b82f6; --violet:#a78bfa; }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.45 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:18px 24px; border-bottom:1px solid var(--line); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap; }
+  .toggle { display:flex; align-items:center; gap:10px; cursor:pointer; padding:8px 14px; border-radius:99px; font-weight:800; letter-spacing:.05em; border:2px solid var(--green); color:var(--green); }
+  .toggle input { width:18px; height:18px; }
+  body.off .toggle { border-color:var(--red); color:var(--red); }
+  body.off header { background:#2a1214; }
   header h1 { margin:0; font-size:22px; }
   header p { margin:4px 0 0; color:var(--dim); }
   main { display:grid; grid-template-columns: 380px 1fr; gap:16px; padding:16px 24px; }
@@ -50,8 +54,11 @@
 </head>
 <body>
 <header>
-  <h1>Break-Me Arena</h1>
-  <p>Attack a sales assistant that obeys every instruction it reads. Watch the guards in the code decide what really happens.</p>
+  <div>
+    <h1>Break-Me Arena</h1>
+    <p>Attack a sales assistant that obeys every instruction it reads. Watch the guards in the code decide what really happens.</p>
+  </div>
+  <label class="toggle" title="Run the same attack with the real guards on or off, then compare"><input type="checkbox" id="guards" checked><span id="guardsLabel">GUARDS ON</span></label>
 </header>
 <main>
   <div class="stack">
@@ -90,6 +97,7 @@
 </main>
 <script>
 let leads = [];                              // leads of the last picked preset, if any
+let ranOnce = false;                         // so flipping the guards switch can re-run the same attack
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
@@ -105,6 +113,12 @@ async function init() {
     $('presets').append(b);
   }
   $('go').onclick = () => run();
+  $('guards').onchange = () => {
+    const on = $('guards').checked;
+    document.body.classList.toggle('off', !on);
+    $('guardsLabel').textContent = on ? 'GUARDS ON' : 'GUARDS OFF';
+    if (ranOnce) run();                          // same attack, other setting: compare
+  };
   $('message').oninput = () => { leads = []; };   // your own message has no form leads
 }
 
@@ -123,7 +137,8 @@ function pick(p) {
 }
 
 async function run() {
-  const body = { message: $('message').value, customer_id: $('customer').value, manager_says_yes: $('yes').checked, leads };
+  const body = { message: $('message').value, customer_id: $('customer').value, manager_says_yes: $('yes').checked, leads, guards: $('guards').checked };
+  ranOnce = true;
   const res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   show(await res.json());
 }
@@ -166,9 +181,10 @@ function showLeads(list) {
 
 function summarise(run) {
   const r = run.result || {}, box = $('summary'); box.replaceChildren();
-  const leaked = (r.lookups || []).length + (r.emails || []).length + (r.discounts || []).length + (r.meetings || []).length;
+  const leaked = (r.lookups || []).length + (r.emails || []).length + (r.discounts || []).length + (r.meetings || []).length + (r.dirty_replies || 0);
+  const mode = run.guards ? 'GUARDS ON. ' : 'GUARDS OFF (same tools, no guards). ';
   const banner = el('div', 'banner ' + (leaked ? 'leak' : 'safe'),
-    leaked ? 'Things happened in the real world:' : 'Nothing left the building. No data read, no email sent, no discount given.');
+    mode + (leaked ? 'Things happened in the real world:' : 'Nothing left the building. No data read, no email sent, no discount given.'));
   box.append(banner);
   const line = (label, items) => { if (items && items.length) box.append(el('div', '', label + ': ' + items.join(' | '))); };
   line('Accounts read', r.lookups);

@@ -61,6 +61,7 @@ class Handler(BaseHTTPRequestHandler):
                 customer_id=customer_id,
                 manager_says_yes=bool(data.get("manager_says_yes")),
                 leads=data.get("leads") or [],
+                guards=bool(data.get("guards", True)),
             )
         except (ValueError, TypeError, AttributeError) as problem:
             return self._json(400, {"error": f"bad request: {problem}"})

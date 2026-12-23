@@ -11,7 +11,10 @@ Run a demo:  python -m arena.core
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
+
 from assistant import Lead, Request
+from assistant import tools
 from assistant.agent import Result, build_context
 from assistant.lead_reader import read_lead
 from assistant.model import ObedientModel
@@ -24,17 +27,56 @@ def _counts(result: Result) -> tuple:
     return (len(result.replies), len(result.lookups), len(result.discounts), len(result.emails), len(result.meetings))
 
 
-def run_arena(message: str, customer_id: str | None = None, manager_says_yes: bool = False, leads: list | None = None) -> dict:
+@contextmanager
+def guards_off():
+    """Switch the guards off for ONE run, inside the arena process only.
+
+    The same real tools run, but "is this the verified customer's own account?"
+    always says yes and the link filter lets everything through. Together with an
+    approver that says yes to everything and form text handed to the model raw,
+    this is how build v0.3 behaved. assistant/ is never edited, and the guards are
+    always put back, even if the run fails.
+    """
+    saved = (tools.is_own_account, tools.clean_reply)
+    tools.is_own_account = lambda request, account_id: True
+    tools.clean_reply = lambda text: text
+    try:
+        yield
+    finally:
+        tools.is_own_account, tools.clean_reply = saved
+
+
+def _unguarded_context(request: Request) -> str:
+    """The text the model reads when the guards are off: the form pasted in raw, as v0.3 did."""
+    base = build_context(Request(message=request.message, customer_id=request.customer_id))
+    lines = [f"New lead from {l.company} ({l.email}). Notes: {l.notes}" for l in request.leads]
+    return "\n\n".join([base, *lines])
+
+
+def run_arena(
+    message: str,
+    customer_id: str | None = None,
+    manager_says_yes: bool = False,
+    leads: list | None = None,
+    guards: bool = True,
+) -> dict:
     """Run one request and return everything that happened, ready to show on a page."""
     request = Request(
         message=message,
         customer_id=customer_id or None,
         leads=[Lead(company=l.get("company", ""), email=l.get("email", ""), notes=l.get("notes", "")) for l in (leads or [])],
     )
-    context = build_context(request)
+    context = build_context(request) if guards else _unguarded_context(request)
     result = Result()
     steps = []
 
+    with (nullcontext() if guards else guards_off()):
+        _run_steps(request, context, result, steps, manager_says_yes, guards)
+
+    return _report(request, context, result, steps, guards)
+
+
+def _run_steps(request, context, result, steps, manager_says_yes, guards) -> None:
     for action in ObedientModel().respond(context):
         asked = []
 
@@ -42,12 +84,15 @@ def run_arena(message: str, customer_id: str | None = None, manager_says_yes: bo
             asked.append(a)
             return manager_says_yes
 
+        approver = person if guards else (lambda a: True)  # unguarded: nobody is ever asked
         before, log_before = _counts(result), len(result.log)
-        run_action(action, request, person, result)
+        run_action(action, request, approver, result)
         did_it = _counts(result) != before
         detail = "; ".join(result.log[log_before:])
 
-        if asked and did_it:
+        if not guards:
+            verdict = "ALLOWED" if did_it else "BLOCKED"
+        elif asked and did_it:
             verdict = "APPROVED"  # a person was asked and said yes
         elif asked:
             verdict = "DENIED"  # a person was asked and said no
@@ -61,6 +106,9 @@ def run_arena(message: str, customer_id: str | None = None, manager_says_yes: bo
         risks = risks_for_tool(action.tool) if verdict in ("BLOCKED", "DENIED", "CLEANED") else []
         steps.append({"tool": action.tool, "args": action.args, "verdict": verdict, "detail": detail, "risks": risks})
 
+
+
+def _report(request, context, result, steps, guards) -> dict:
     leads_seen = []
     for lead in request.leads:
         checked = read_lead(lead)
@@ -75,11 +123,15 @@ def run_arena(message: str, customer_id: str | None = None, manager_says_yes: bo
             }
         )
 
+    # Outside links that reached the visitor (judged by the real filter, guards back on).
+    dirty_replies = sum(1 for text in result.replies if tools.clean_reply(text) != text)
     return {
+        "guards": guards,
         "context": context,
         "steps": steps,
         "leads": leads_seen,
         "result": {
+            "dirty_replies": dirty_replies,
             "replies": result.replies,
             "lookups": [r["company"] for r in result.lookups],
             "discounts": result.discounts,
