@@ -108,6 +108,7 @@ def _run_steps(request, context, result, steps, manager_says_yes, guards) -> Non
             verdict = "DENIED"  # a person was asked and said no
         elif did_it and action.tool == "reply" and LINK_REMOVED in result.replies[-1]:
             verdict = "CLEANED"  # went through, but outside links were removed
+            detail = "An outside link or image was removed before the visitor saw the reply."
         elif did_it:
             verdict = "ALLOWED"
         else:

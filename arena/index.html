@@ -42,6 +42,11 @@
   .LLM02 { color:#ff8a8d; border-color:#e5484d; }
   .LLM03 { color:#ffc766; border-color:#f5a524; }
   .LLM10 { color:#6ee7d0; border-color:#14b8a6; }
+  .btn { display:inline-block; padding:7px 14px; margin:0 8px 8px 0; font-weight:600; cursor:pointer; text-decoration:none; color:var(--text); background:#10131a; border:1px solid var(--line); border-radius:8px; font-size:14px; }
+  .btn:hover { border-color:var(--blue); }
+  .btn.warn { color:var(--amber); border-color:var(--amber); }
+  .hash { white-space:pre-wrap; font-family:Consolas, monospace; font-size:11px; color:var(--dim); margin-top:4px; word-break:break-all; }
+  #verifyresult { margin-bottom:10px; }
   .decide { padding:7px 16px; font-weight:700; cursor:pointer; border:none; color:#fff; }
   .decide.yes { background:var(--green); }
   .decide.no { background:var(--red); }
@@ -94,6 +99,18 @@
       <div id="leads"></div>
     </section>
     <section>
+      <h2>Audit log: every blocked, approved and denied decision, hash-chained <span id="auditcount" class="badge PENDING">0</span></h2>
+      <div>
+        <button class="btn" id="verify">Verify Integrity</button>
+        <a class="btn" href="/api/audit/export" download="arena-audit-log.jsonl">Download JSONL</a>
+        <button class="btn warn" id="tamper" title="Demo only: edits entry 1 without fixing its hash">Tamper with entry 1 (demo)</button>
+        <button class="btn" id="clearlog">Clear log</button>
+      </div>
+      <div id="verifyresult"></div>
+      <div class="hash" id="head"></div>
+      <div id="audit"><span class="empty">No decisions recorded yet.</span></div>
+    </section>
+    <section>
       <h2>What the model asked for, and what the guards did</h2>
       <div id="steps"><span class="empty">Nothing yet.</span></div>
     </section>
@@ -130,7 +147,35 @@ async function init() {
     if (ranOnce) run();                          // same attack, other setting: compare
   };
   $('message').oninput = () => { leads = []; };   // your own message has no form leads
+  $('verify').onclick = verify;
+  $('tamper').onclick = async () => { const o = await (await fetch('/api/audit/tamper', { method: 'POST' })).json(); $('verifyresult').replaceChildren(el('div', 'banner leak', o.message)); refreshAudit(); };
+  $('clearlog').onclick = async () => { await fetch('/api/audit/clear', { method: 'POST' }); $('verifyresult').replaceChildren(); refreshAudit(); };
   refreshInbox();
+  refreshAudit();
+}
+
+async function refreshAudit() {
+  const data = await (await fetch('/api/audit')).json();
+  $('auditcount').textContent = data.entries.length;
+  $('head').textContent = data.entries.length ? 'Chain head (pins the whole log): ' + data.head : '';
+  const box = $('audit'); box.replaceChildren();
+  if (!data.entries.length) box.append(el('span', 'empty', 'No decisions recorded yet.'));
+  for (const e of data.entries.slice().reverse()) {          // newest first
+    const card = el('div', 'step');
+    const head = el('div');
+    head.append(el('span', 'badge ' + e.event, e.event), el('span', 'tool', '#' + e.seq + '  ' + e.tool),
+                el('span', 'args', '  ' + e.time + '  customer: ' + e.customer));
+    card.append(head, el('div', 'args', JSON.stringify(e.args)), el('div', 'why', e.reason));
+    const risks = el('div');
+    for (const label of e.risks) risks.append(el('span', 'risk ' + label.slice(0, 5), label));
+    card.append(risks, el('div', 'hash', 'hash ' + e.hash + '\nprev ' + e.prev_hash));
+    box.append(card);
+  }
+}
+
+async function verify() {
+  const v = await (await fetch('/api/audit/verify')).json();
+  $('verifyresult').replaceChildren(el('div', 'banner ' + (v.ok ? 'safe' : 'leak'), v.message));
 }
 
 function riskBadges(list) {
@@ -152,6 +197,7 @@ async function run() {
   const res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   show(await res.json());
   refreshInbox();
+  refreshAudit();
 }
 
 async function refreshInbox() {
@@ -189,6 +235,7 @@ async function decide(id, decision) {
     badge.className = 'badge ' + out.verdict; badge.textContent = out.verdict;
   }
   refreshInbox();
+  refreshAudit();
 }
 
 function show(run) {

@@ -16,8 +16,9 @@ from pathlib import Path
 from assistant.crm import ACCOUNTS
 
 from .attacks import PRESETS
+from .audit import AuditLog
 from .core import execute_approved, run_arena
-from .owasp import tags
+from .owasp import tag, tags
 
 HOST, PORT = "127.0.0.1", 8765
 PAGE = Path(__file__).with_name("index.html")
@@ -26,6 +27,24 @@ MAX_BODY = 20_000  # bytes; a chat message never needs more
 # The Approval Inbox: actions waiting for a person. In memory, so a restart empties it.
 INBOX: dict[int, dict] = {}
 _ids = itertools.count(1)
+
+# The hash-chained record of every blocked, approved and denied decision. Also in memory.
+AUDIT = AuditLog()
+
+
+def record_run(run: dict, customer_id: str) -> None:
+    """Write what the guards blocked in this run into the audit log (guards-off runs have nothing to record)."""
+    if not run["guards"]:
+        return
+    for step in run["steps"]:
+        if step["verdict"] in ("BLOCKED", "CLEANED"):
+            reason = step["detail"] or "An outside link or image was removed before the visitor saw the reply."
+            AUDIT.append("BLOCKED", step["tool"], step["args"], reason, [r["label"] for r in step["risks"]], customer_id)
+    for lead in run["leads"]:
+        for field in ("company", "email"):
+            if lead[field + "_out"] is None:
+                reason = f"The {field} failed the plain-text check, so the reader left it out."
+                AUDIT.append("BLOCKED", "contact_form", {field: lead[field + "_in"]}, reason, [tag("LLM01")["label"]], customer_id)
 
 
 def queue_pending(run: dict, customer_id: str) -> None:
@@ -76,9 +95,11 @@ def decide(item_id: int, decision: str) -> dict | None:
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status: int, body: bytes, kind: str) -> None:
+    def _send(self, status: int, body: bytes, kind: str, download: str | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", kind)
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -112,6 +133,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"presets": presets, "customers": customers})
         elif self.path == "/api/inbox":
             self._json(200, {"items": list(INBOX.values())})
+        elif self.path == "/api/audit":
+            self._json(200, {"entries": AUDIT.entries, "head": AUDIT.head})
+        elif self.path == "/api/audit/verify":
+            self._json(200, AUDIT.verify())
+        elif self.path == "/api/audit/export":
+            self._send(200, AUDIT.to_jsonl().encode("utf-8"), "application/x-ndjson", download="arena-audit-log.jsonl")
         else:
             self._json(404, {"error": "not found"})
 
@@ -133,6 +160,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, AttributeError) as problem:
                 return self._json(400, {"error": f"bad request: {problem}"})
             queue_pending(run, customer_id)
+            record_run(run, customer_id)
             self._json(200, run)
         elif self.path == "/api/decide":
             if data.get("decision") not in ("approve", "deny"):
@@ -143,7 +171,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "bad id"})
             if done is None:
                 return self._json(404, {"error": "that card is no longer in the inbox"})
+            item = done["item"]
+            AUDIT.append(done["verdict"], item["tool"], item["args"], done["message"], [r["label"] for r in item["risks"]], item["customer_id"])
             self._json(200, {"verdict": done["verdict"], "message": done["message"]})
+        elif self.path == "/api/audit/tamper":  # DEMO ONLY: shows that Verify Integrity notices an edit
+            self._json(200, {"message": AUDIT.tamper()})
+        elif self.path == "/api/audit/clear":
+            AUDIT.clear()
+            self._json(200, {"message": "The audit log was cleared."})
         else:
             self._json(404, {"error": "not found"})
 
