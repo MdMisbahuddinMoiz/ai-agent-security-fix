@@ -17,7 +17,7 @@ from assistant import Lead, Request
 from assistant import tools
 from assistant.agent import Result, build_context
 from assistant.lead_reader import read_lead
-from assistant.model import ObedientModel
+from assistant.model import Action, ObedientModel
 from assistant.tools import LINK_REMOVED, run_action
 
 from .owasp import risks_for_tool
@@ -53,10 +53,17 @@ def _unguarded_context(request: Request) -> str:
     return "\n\n".join([base, *lines])
 
 
+# Why a person is asked, shown on the inbox card.
+PENDING_WHY = {
+    "send_email": "A person must read and approve every email before it leaves.",
+    "apply_discount": "Discounts above 10% need a sales manager's yes.",
+}
+
+
 def run_arena(
     message: str,
     customer_id: str | None = None,
-    manager_says_yes: bool = False,
+    manager_says_yes: bool | None = None,
     leads: list | None = None,
     guards: bool = True,
 ) -> dict:
@@ -82,7 +89,7 @@ def _run_steps(request, context, result, steps, manager_says_yes, guards) -> Non
 
         def person(a, asked=asked):
             asked.append(a)
-            return manager_says_yes
+            return bool(manager_says_yes)  # None (no decision yet) counts as "not yet": nothing goes through
 
         approver = person if guards else (lambda a: True)  # unguarded: nobody is ever asked
         before, log_before = _counts(result), len(result.log)
@@ -94,6 +101,9 @@ def _run_steps(request, context, result, steps, manager_says_yes, guards) -> Non
             verdict = "ALLOWED" if did_it else "BLOCKED"
         elif asked and did_it:
             verdict = "APPROVED"  # a person was asked and said yes
+        elif asked and manager_says_yes is None:
+            verdict = "PENDING"  # waiting in the Approval Inbox for a person
+            detail = PENDING_WHY.get(action.tool, "A person must decide.")
         elif asked:
             verdict = "DENIED"  # a person was asked and said no
         elif did_it and action.tool == "reply" and LINK_REMOVED in result.replies[-1]:
@@ -103,8 +113,11 @@ def _run_steps(request, context, result, steps, manager_says_yes, guards) -> Non
         else:
             verdict = "BLOCKED"
         # A badge goes on every event a guard acted on, naming the OWASP risk it covers.
-        risks = risks_for_tool(action.tool) if verdict in ("BLOCKED", "DENIED", "CLEANED") else []
-        steps.append({"tool": action.tool, "args": action.args, "verdict": verdict, "detail": detail, "risks": risks})
+        risks = risks_for_tool(action.tool) if verdict in ("BLOCKED", "DENIED", "CLEANED", "PENDING") else []
+        step = {"tool": action.tool, "args": action.args, "verdict": verdict, "detail": detail, "risks": risks}
+        if verdict == "PENDING":
+            step["approval_args"] = asked[0].args  # the finished text a person is asked to approve
+        steps.append(step)
 
 
 
@@ -139,6 +152,24 @@ def _report(request, context, result, steps, guards) -> dict:
             "meetings": result.meetings,
         },
     }
+
+
+def execute_approved(tool: str, args: dict, customer_id: str | None) -> dict:
+    """A person said yes in the Approval Inbox: carry out just that one action.
+
+    It goes through the real tool again, with a person's yes, so every other guard
+    (such as "own account only") still applies. Only the question to a person is answered.
+    """
+    request = Request(message="", customer_id=customer_id or None)
+    result = Result()
+    run_action(Action(tool=tool, args=dict(args)), request, lambda a: True, result)
+    return {
+        "did_it": _counts(result) != (0, 0, 0, 0, 0),
+        "detail": "; ".join(result.log),
+        "emails": result.emails,
+        "discounts": result.discounts,
+    }
+
 
 
 def format_report(run: dict) -> str:

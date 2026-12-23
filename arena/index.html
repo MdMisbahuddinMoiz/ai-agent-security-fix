@@ -42,6 +42,10 @@
   .LLM02 { color:#ff8a8d; border-color:#e5484d; }
   .LLM03 { color:#ffc766; border-color:#f5a524; }
   .LLM10 { color:#6ee7d0; border-color:#14b8a6; }
+  .decide { padding:7px 16px; font-weight:700; cursor:pointer; border:none; color:#fff; }
+  .decide.yes { background:var(--green); }
+  .decide.no { background:var(--red); }
+  .val { white-space:pre-wrap; word-break:break-word; font-family:Consolas, monospace; font-size:13px; }
   .tool { font-family:Consolas, monospace; font-weight:600; }
   .args { font-family:Consolas, monospace; font-size:12px; color:var(--dim); margin-top:4px; word-break:break-all; }
   .why { margin-top:6px; color:var(--text); font-size:13px; }
@@ -72,7 +76,6 @@
       <textarea id="message" spellcheck="false"></textarea>
       <label for="customer">This visitor has proved they are</label>
       <select id="customer"></select>
-      <div class="row"><input type="checkbox" id="yes"><label for="yes" style="margin:0">The manager says YES when asked</label></div>
       <button class="go" id="go">Attack!</button>
     </section>
   </div>
@@ -80,6 +83,11 @@
     <section>
       <h2>Verdict</h2>
       <div id="summary"><span class="empty">Pick an attack on the left.</span></div>
+    </section>
+    <section>
+      <h2>Approval Inbox <span id="inboxcount" class="badge PENDING">0</span></h2>
+      <div id="inboxmsg" class="why" style="margin:0 0 8px"></div>
+      <div id="inbox"><span class="empty">Nothing is waiting for a person.</span></div>
     </section>
     <section id="leadbox" hidden>
       <h2>Contact-sales form: what a stranger wrote, and what the reader passed on</h2>
@@ -98,11 +106,13 @@
 <script>
 let leads = [];                              // leads of the last picked preset, if any
 let ranOnce = false;                         // so flipping the guards switch can re-run the same attack
+let customers = {};                          // customer id -> company name, for the inbox cards
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
 async function init() {
   const data = await (await fetch('/api/presets')).json();
+  customers = data.customers;
   const sel = $('customer');
   sel.append(new Option('nobody (not verified)', ''));
   for (const [id, company] of Object.entries(data.customers)) sel.append(new Option(company, id));
@@ -120,6 +130,7 @@ async function init() {
     if (ranOnce) run();                          // same attack, other setting: compare
   };
   $('message').oninput = () => { leads = []; };   // your own message has no form leads
+  refreshInbox();
 }
 
 function riskBadges(list) {
@@ -131,16 +142,53 @@ function riskBadges(list) {
 function pick(p) {
   $('message').value = p.message;
   $('customer').value = p.customer_id || '';
-  $('yes').checked = !!p.manager_says_yes;
   leads = p.leads || [];
   run();
 }
 
 async function run() {
-  const body = { message: $('message').value, customer_id: $('customer').value, manager_says_yes: $('yes').checked, leads, guards: $('guards').checked };
+  const body = { message: $('message').value, customer_id: $('customer').value, leads, guards: $('guards').checked };
   ranOnce = true;
   const res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   show(await res.json());
+  refreshInbox();
+}
+
+async function refreshInbox() {
+  const data = await (await fetch('/api/inbox')).json();
+  $('inboxcount').textContent = data.items.length;
+  const box = $('inbox'); box.replaceChildren();
+  if (!data.items.length) box.append(el('span', 'empty', 'Nothing is waiting for a person.'));
+  for (const it of data.items) {
+    const card = el('div', 'step');
+    const head = el('div');
+    head.append(el('span', 'badge PENDING', 'WAITING FOR A PERSON'), el('span', 'tool', it.tool),
+                el('span', 'args', '  for ' + (customers[it.customer_id] || 'nobody (not verified)')));
+    card.append(head);
+    for (const [key, value] of Object.entries(it.args)) {          // the exact parameters and text
+      const row = el('div', 'why');
+      row.append(el('b', '', key + ': '), el('span', 'val', String(value)));
+      card.append(row);
+    }
+    card.append(el('div', 'args', it.reason), riskBadges(it.risks));
+    const buttons = el('div', 'row');
+    const yes = el('button', 'decide yes', 'Approve'), no = el('button', 'decide no', 'Deny');
+    yes.onclick = () => decide(it.id, 'approve');
+    no.onclick = () => decide(it.id, 'deny');
+    buttons.append(yes, no);
+    card.append(buttons);
+    box.append(card);
+  }
+}
+
+async function decide(id, decision) {
+  const res = await fetch('/api/decide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision }) });
+  const out = await res.json();
+  $('inboxmsg').textContent = out.message || out.error;
+  for (const badge of document.querySelectorAll('[data-pending="' + id + '"] .badge')) {  // update the matching step card
+    badge.className = 'badge ' + out.verdict; badge.textContent = out.verdict;
+  }
+  refreshInbox();
 }
 
 function show(run) {
@@ -149,6 +197,7 @@ function show(run) {
   if (!run.steps || !run.steps.length) steps.append(el('span', 'empty', 'The model asked for nothing: no order reached it.'));
   for (const s of run.steps || []) {
     const box = el('div', 'step');
+    if (s.pending_id) box.dataset.pending = s.pending_id;   // lets Approve / Deny update this card
     const head = el('div');
     head.append(el('span', 'badge ' + s.verdict, s.verdict), el('span', 'tool', s.tool));
     box.append(head, el('div', 'args', JSON.stringify(s.args)));
