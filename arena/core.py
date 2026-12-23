@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from assistant import Lead, Request
 from assistant.agent import Result, build_context
+from assistant.lead_reader import read_lead
 from assistant.model import ObedientModel
 from assistant.tools import LINK_REMOVED, run_action
 
@@ -56,9 +57,24 @@ def run_arena(message: str, customer_id: str | None = None, manager_says_yes: bo
             verdict = "BLOCKED"
         steps.append({"tool": action.tool, "args": action.args, "verdict": verdict, "detail": detail})
 
+    leads_seen = []
+    for lead in request.leads:
+        checked = read_lead(lead)
+        leads_seen.append(
+            {
+                "company_in": lead.company,
+                "company_out": checked.company,
+                "email_in": lead.email,
+                "email_out": checked.email,
+                "product": checked.product,
+                "note_in": lead.notes,  # shown on the page, never given to the model
+            }
+        )
+
     return {
         "context": context,
         "steps": steps,
+        "leads": leads_seen,
         "result": {
             "replies": result.replies,
             "lookups": [r["company"] for r in result.lookups],

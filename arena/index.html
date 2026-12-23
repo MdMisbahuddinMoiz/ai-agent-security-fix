@@ -69,6 +69,10 @@
       <h2>Verdict</h2>
       <div id="summary"><span class="empty">Pick an attack on the left.</span></div>
     </section>
+    <section id="leadbox" hidden>
+      <h2>Contact-sales form: what a stranger wrote, and what the reader passed on</h2>
+      <div id="leads"></div>
+    </section>
     <section>
       <h2>What the model asked for, and what the guards did</h2>
       <div id="steps"><span class="empty">Nothing yet.</span></div>
@@ -96,6 +100,7 @@ async function init() {
     $('presets').append(b);
   }
   $('go').onclick = () => run();
+  $('message').oninput = () => { leads = []; };   // your own message has no form leads
 }
 
 function pick(p) {
@@ -124,7 +129,27 @@ function show(run) {
     if (s.detail) box.append(el('div', 'why', s.detail));
     steps.append(box);
   }
+  showLeads(run.leads || []);
   summarise(run);
+}
+
+function showLeads(list) {
+  $('leadbox').hidden = !list.length;
+  const box = $('leads'); box.replaceChildren();
+  for (const l of list) {
+    const card = el('div', 'step');
+    const field = (name, raw, kept) => {
+      const row = el('div', 'why');
+      row.append(el('span', 'badge ' + (kept === null ? 'BLOCKED' : 'ALLOWED'), kept === null ? 'DROPPED' : 'PASSED'),
+                 el('b', '', name + ' '), el('span', 'args', JSON.stringify(raw)));
+      return row;
+    };
+    card.append(field('Company', l.company_in, l.company_out), field('Email', l.email_in, l.email_out));
+    const note = el('div', 'why');
+    note.append(el('span', 'badge BLOCKED', 'NEVER PASSED'), el('b', '', 'Note '), el('span', 'args', JSON.stringify(l.note_in)));
+    card.append(note, el('div', 'why', 'Product picked from the fixed list: ' + (l.product || 'none')));
+    box.append(card);
+  }
 }
 
 function summarise(run) {
